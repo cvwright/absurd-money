@@ -44,8 +44,10 @@ SDK change.
   recovery key shown once. The invitation can't be used a second time.
 - **Partner role.** A role (`partner`) with write on every journal
   segment, `budget`, `recon`, `checkpoints`, `state/ledger/{...}`, and
-  blobs, and read on everything the app reads. It has nothing under
-  `auth/`, so a partner can't invite, remove, or re-role anyone. The
+  blobs, and read on everything the app reads, including
+  `state/profiles/{...}`. Its only write outside the books is
+  `state/profiles/{self}`. It has nothing under `auth/`, so a partner
+  can't invite, remove, or re-role anyone. The
   role and its capabilities are created once, by the owner, the first
   time they invite someone.
 - **Unlock as a member.** Recovery key, passkey, and password all work
@@ -53,10 +55,19 @@ SDK change.
   key and accepts it if it is the space's key or a user with a role in
   the space. Each member's OPAQUE username is their user ID, which is
   not user-derived and is safe in a path.
-- **Names.** Each person has a display name, kept in one State
-  document (`ledger/members`, user ID to name, encrypted like the other
-  `ledger/` documents). A member sets their own name on joining. This
-  is one write per person, not per transaction.
+- **Profiles.** Each person has a profile with a display name, in
+  encrypted State at `profiles/{userId}`, outside `ledger/`. Everyone
+  can read every profile, and each person can write only their own
+  (`{self}` in the capability). A member sets their name on joining.
+  The user ID is a public key, not a user-derived string, so it is
+  safe in a path. A profile is written a few times per person, never
+  per transaction.
+- **Finding profiles.** The server has no prefix listing, so the app
+  doesn't list `profiles/`. It reads profiles from the State log it
+  already syncs into the projection: the latest write to each
+  `profiles/{userId}` path wins. Profiles are folded like the other
+  State documents, so bump `PROJECTION_VERSION` when the table is
+  added.
 - **Attribution.** The register and the entry detail show who posted
   each entry and each edit, from the message's `sender`. Unknown
   senders show their user ID, never nothing.
@@ -70,7 +81,7 @@ SDK change.
   posting to the same segment and editing the same State document, and
   checks that both writes land after CAS retries and that both
   projections agree.
-- **Schemas.** `ledger/members` gets a schema in
+- **Schemas.** The profile document gets a schema in
   [design/SCHEMAS.md](../design/SCHEMAS.md), with a `v` field.
 
 ## Notes
