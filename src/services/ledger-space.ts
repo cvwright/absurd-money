@@ -172,14 +172,18 @@ export class LedgerSpace {
   }
 
   /**
-   * Sets the owner's password, or replaces it: the keys are wrapped under the password's
-   * OPAQUE export key and stored on the server, so the password opens the books on any
-   * device. Only the space's creator can do this. Enabling OPAQUE on the space is
-   * idempotent, so it is simply done every time.
+   * Sets the owner's password, or replaces it (0051): the keys are wrapped under the
+   * password's OPAQUE export key and stored on the server, so the password opens the books
+   * on any device. Only the space's creator can do this, since the server lets only the
+   * signer of an existing record replace it. A replacement is one write of the record, so
+   * the old password works until it lands and never after, and the books are never left
+   * without one. Enabling OPAQUE on the space is idempotent, so it is simply done every
+   * time.
    */
   async setPassword(password: string): Promise<void> {
     await this.authenticate();
     await this.space.enableOpaque();
+    // Registers or re-registers; `changeOpaquePassword` is the same call.
     await this.space.opaqueRegister(OWNER_USERNAME, password);
   }
 

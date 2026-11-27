@@ -41,3 +41,14 @@ SDK helpers like `enableOpaque` are affected.
   Revisit this issue once it lands: bump the SDK, check that
   `setPassword` passes without a retry, and remove the retry and any
   interim workaround.
+
+## Resolution
+
+Fixed upstream in reeeductio v0.1.3: a write with no `prevHash` fetches
+the head from the server with no client-clock bound and retries on
+conflict, and an explicit `prevHash` (including `null`) is strict
+compare-and-swap, throwing `ChainConflictError`, a subclass of
+`ChainError`, so `StaleHeadError` mapping is unaffected. The retry in
+`src/services/ledger-space.e2e.test.ts` is gone, and the suite passed
+five runs in a row against the local server. No interim workaround was
+ever added to `LedgerSpace.setPassword`.

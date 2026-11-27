@@ -295,11 +295,25 @@ export class MoneyApp extends LitElement {
     const legacy = loadLegacyCredentials();
     if (legacy) {
       this.creds = legacy;
-      this.books = draftBooks(legacy, false);
+      // The books may already have a password, set on another device. Then they can be
+      // unlocked already, so record that and let the unencrypted copy go.
+      const books = draftBooks(legacy, await this.serverHasPassword(legacy));
+      if (books.password) await this.remember(books);
+      else this.books = books;
       this.view = { kind: 'protect', reason: 'migrate' };
       return;
     }
     this.view = { kind: 'setup' };
+  }
+
+  /** Whether the space has an owner password. False if the server can't be reached. */
+  private async serverHasPassword(creds: SpaceCredentials): Promise<boolean> {
+    try {
+      return await new LedgerSpace(creds).hasPassword();
+    } catch (err) {
+      console.warn('[money-app] could not check for a password:', err);
+      return false;
+    }
   }
 
   render() {

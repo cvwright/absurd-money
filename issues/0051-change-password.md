@@ -36,3 +36,18 @@ device too shows "Change password", which fails the same way.
 - The record lives in the data store, which has a DELETE route, but
   check what the server's OPAQUE login does with a deleted record and
   whether clients may delete it before relying on that.
+
+## Resolution
+
+Fixed upstream in reeeductio v0.1.3: `opaque/register/init` and
+`register/finish` accept re-registering a username whose existing
+record is signed by the caller (`changeOpaquePassword` is the same
+call), and the SDK overwrites `opaque/users/{username}` in one data
+write. There is no delete, so the old password works until that write
+lands and the new one only after; the books are never without one.
+`LedgerSpace.setPassword` is unchanged apart from its comment, and the
+protect view's "Change password" and "replaces the old one everywhere"
+are now true. The e2e test replaces the password from a second session
+and checks that the new one unlocks the same keys and the old one
+doesn't. Money links the SDK by path, so its `dist/` has to be rebuilt
+(`npm run build` in `typescript-sdk`) to pick this up.

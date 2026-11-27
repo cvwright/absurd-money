@@ -4,13 +4,9 @@ Open issues, grouped by milestone, in priority order. An issue is open
 if and only if it is listed here. See
 [issues/README.md](issues/README.md) for the workflow.
 
-Next ID: 0062
+Next ID: 0064
 
 ## Milestone 1: Core ledger
-
-- [ ] [0051](issues/0051-change-password.md) Changing the password:
-      the server can't replace an OPAQUE registration, so "Change
-      password" fails with 409
 
 - [ ] 0039 Measure cold start against a seeded 10k-entry space, on
       desktop and on a phone
@@ -60,6 +56,3 @@ Next ID: 0062
       with an expiring role (needs 0032)
 - [ ] 0032 SDK client constructed from topic keys, for sharing a single
       year (deferred)
-- [ ] [0052](issues/0052-sdk-state-head-clock.md) SDK state writes
-      fail with 409 when the server's clock is ahead (setting a
-      password on a fresh space)

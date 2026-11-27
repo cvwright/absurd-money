@@ -377,6 +377,18 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Enter in the password and recovery key fields (lock screen, setup,
   and setting a password) submits even with the Apple Passwords
   extension, which kept the browser from submitting the form (0054).
+- Protecting keys left unencrypted by an older version now also asks
+  the server whether the books have a password. If they do, the device
+  records it and deletes the unencrypted copy, instead of requiring a
+  new password that the server refused with 409 (0063).
+- "Change password" works: setting a password on books that have one
+  replaces it on the server, so only the new one unlocks them, on any
+  device. Needs reeeductio v0.1.3, whose server lets the signer of an
+  OPAQUE record re-register it, in one write (0051).
+- Setting a password on a fresh space no longer fails with 409 when the
+  server's clock is ahead of the device's. reeeductio v0.1.3 finds the
+  State head without a bound from the client's clock, and the e2e test
+  no longer retries (0052).
 
 - Appending a `ledger.edit` that names an entry in another segment no
   longer deletes that entry's rows from the projection until the next
