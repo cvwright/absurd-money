@@ -6,8 +6,9 @@ import { chartOf } from '@/core/chart.js';
 import { balances, balanceOf } from '@/core/fold/ledger.js';
 import { foldSegment, type RawMessage } from '@/core/fold/segment.js';
 import { stringifyJson } from '@/core/json.js';
-import type { MsgId } from '@/core/ids.js';
+import type { MsgId, PayeeId } from '@/core/ids.js';
 import { encodeState } from '@/core/messages.js';
+import { parseQuery } from '@/core/search-query.js';
 import { A, accountsDoc, budgetDoc, day, E, entry, lbl, msg, usd } from '@/core/testing.js';
 import { Projection, PROJECTION_VERSION, type LogMessage } from './projection.js';
 
@@ -583,5 +584,158 @@ describe('Projection', () => {
     expect(cents(p, A.checking)).toBe(-(10_000n * 10_001n) / 2n - 10_000n - 1n);
     expect(p.anomalies()).toEqual([]);
     expect(p.register(A.dining)).toHaveLength(10_001);
+  });
+});
+
+describe('Projection.search', () => {
+  const payee = (name: string) => `payee_${name.padEnd(20, 'x').slice(0, 20)}` as PayeeId;
+  const payeesDoc = (rev: number, names: Record<string, { name: string; merged_into?: PayeeId }>) =>
+    JSON.parse(encodeState('ledger/payees', { v: 1, rev, payees: names }));
+
+  /** Checking pays for coffee, groceries, and the Visa bill, across two years. */
+  function books() {
+    const p = Projection.open(memoryDb());
+    const s = chain(1);
+    p.append('state', [
+      ...stateWith(s),
+      s('s-payees', 'ledger/payees', payeesDoc(1, { [payee('bb')]: { name: 'Blue Bottle' }, [payee('mkt')]: { name: 'Market' } })),
+    ]);
+    const j = chain();
+    const y25 = chain(500);
+    const coffee = j('coffee', 'ledger.entry', entry('2026-03-02', [usd(A.checking, -450), usd(A.dining, 450)], {
+      payee: payee('bb'), memo: 'CAFÉ CRÈME',
+    }));
+    const shop = j('shop', 'ledger.entry', entry('2026-03-05', [
+      usd(A.checking, -8423), usd(A.groceries, 6112), usd(A.dining, 2311),
+    ], { payee: payee('mkt'), memo: 'groceries + household' }));
+    const bill = j('bill', 'ledger.entry', entry('2026-03-20', [usd(A.checking, -50000), usd(A.visa, 50000)]));
+    const old = y25('old', 'ledger.entry', entry('2025-11-30', [usd(A.checking, -450), usd(A.dining, 450)], { payee: payee('bb') }));
+    p.append('journal-2026', [coffee, shop, bill]);
+    p.append('journal-2025', [old]);
+    return { p, s, j, coffee, shop, bill, old };
+  }
+  const found = (p: Projection, q: string, account?: (typeof A)[keyof typeof A]) =>
+    p.search(parseQuery(q), account ? { account } : {}).hits.map((h) => h.txn);
+
+  it('finds bare words in memo, payee, and account names, newest first', () => {
+    const { p, coffee, shop, old } = books();
+    expect(found(p, 'creme')).toEqual([coffee.hash]); // accents and case folded in SQL
+    expect(found(p, 'blue')).toEqual([coffee.hash, old.hash]);
+    expect(found(p, 'dining')).toEqual([shop.hash, coffee.hash, old.hash]);
+    expect(found(p, 'dining market')).toEqual([shop.hash]);
+    expect(found(p, 'nothing-like-this')).toEqual([]);
+    expect(found(p, '')).toEqual([]);
+  });
+
+  it('returns each hit with its postings and effective fields', () => {
+    const { p, shop } = books();
+    const [hit] = p.search(parseQuery('market')).hits;
+    expect(hit).toMatchObject({ txn: shop.hash, kind: 'entry', date: '2026-03-05', payee: payee('mkt'), memo: 'groceries + household' });
+    expect(hit.postings).toEqual([
+      { split: 0, account: A.checking, amount: { amount: -8423n, exp: 2, cur: USD } },
+      { split: 1, account: A.groceries, amount: { amount: 6112n, exp: 2, cur: USD } },
+      { split: 2, account: A.dining, amount: { amount: 2311n, exp: 2, cur: USD } },
+    ]);
+  });
+
+  it('narrows by keyword, side, amount, and date', () => {
+    const { p, coffee, shop, bill, old } = books();
+    expect(found(p, 'from:checking to:visa')).toEqual([bill.hash]);
+    expect(found(p, 'to:checking')).toEqual([]);
+    expect(found(p, 'payee:blue date:2026')).toEqual([coffee.hash]);
+    expect(found(p, 'before:2026')).toEqual([old.hash]);
+    expect(found(p, 'after:2026-03-02 < 100')).toEqual([shop.hash]);
+    expect(found(p, '> 80')).toEqual([bill.hash, shop.hash]);
+    expect(found(p, 'to:dining < 30')).toEqual([shop.hash, coffee.hash, old.hash]);
+    expect(found(p, '61.12')).toEqual([shop.hash]);
+    expect(found(p, 'payee:nobody')).toEqual([]);
+    expect(found(p, 'account:nowhere')).toEqual([]);
+  });
+
+  it('limits the search to one account', () => {
+    const { p, shop } = books();
+    expect(found(p, 'market', A.groceries)).toEqual([shop.hash]);
+    expect(found(p, 'blue', A.groceries)).toEqual([]);
+    expect(found(p, '< 30', A.dining)).toEqual([shop.hash, expect.anything(), expect.anything()]);
+    expect(found(p, '< 30', A.checking)).toEqual(expect.not.arrayContaining([shop.hash]));
+  });
+
+  it('compares amounts exactly, across exponents, after approx narrows', () => {
+    const { p, j } = books();
+    const milli = j('milli', 'ledger.entry', entry('2026-04-01', [
+      usd(A.checking, -4217), { account: A.groceries, amount: '42170', exp: 3, cur: 'USD' },
+    ]));
+    // Within approx's tolerance of 42.17, but not equal to it.
+    const near = j('near', 'ledger.entry', entry('2026-04-02', [
+      { account: A.checking, amount: '-42170000000001', exp: 12, cur: 'USD' },
+      { account: A.groceries, amount: '42170000000001', exp: 12, cur: 'USD' },
+    ]));
+    p.append('journal-2026', [milli, near]);
+    expect(found(p, '42.17')).toEqual([milli.hash]);
+    expect(found(p, '= 42.170')).toEqual([milli.hash]);
+    expect(found(p, '<= 42.17 > 42')).toEqual([milli.hash]);
+    expect(found(p, '> 42.17 < 43')).toEqual([near.hash]);
+  });
+
+  it('follows edits, and resolves renamed and merged payees without a refold', () => {
+    const { p, s, j, coffee, shop, old } = books();
+    p.append('journal-2026', [j('edit', 'ledger.edit', { v: 1, edits: [{ target: shop.hash, memo: 'weekly shop', splits: { '2': A.rent } }] })]);
+    expect(found(p, 'household')).toEqual([]);
+    expect(found(p, 'weekly')).toEqual([shop.hash]);
+    expect(found(p, 'to:rent')).toEqual([shop.hash]);
+
+    p.append('state', [s('s-payees-2', 'ledger/payees', payeesDoc(2, {
+      [payee('bb')]: { name: 'Blue Bottle', merged_into: payee('mkt') },
+      [payee('mkt')]: { name: 'Corner Market' },
+    }))]);
+    expect(found(p, 'blue')).toEqual([]);
+    expect(found(p, 'payee:corner')).toEqual([shop.hash, coffee.hash, old.hash]);
+  });
+
+  it('marks reversed and replaced entries', () => {
+    const { p, j, coffee } = books();
+    const rev = j('rev', 'ledger.reversal', {
+      v: 1, date: '2026-03-03', reverses: coffee.hash, splits: [usd(A.checking, 450), usd(A.dining, -450)],
+    });
+    const fix = j('fix', 'ledger.entry', entry('2026-03-03', [usd(A.checking, -500), usd(A.dining, 500)], {
+      payee: payee('bb'), replaces: coffee.hash,
+    }));
+    p.append('journal-2026', [rev, fix]);
+    const all = p.search(parseQuery('date:2026-03 4.5')).hits;
+    expect(all.map((h) => h.txn)).toEqual([rev.hash, coffee.hash]);
+    expect(all[0]).toMatchObject({ kind: 'reversal', reverses: coffee.hash });
+    expect(all[1]).toMatchObject({ reversedBy: rev.hash, replacedBy: fix.hash });
+  });
+
+  it('stops at the limit and says there are more', () => {
+    const { p } = books();
+    expect(p.search(parseQuery('checking'), { limit: 2 })).toMatchObject({ more: true, hits: [{}, {}] });
+    expect(p.search(parseQuery('checking'), { limit: 4 }).more).toBe(false);
+  });
+
+  it('searches 10k entries quickly', () => {
+    const p = Projection.open(memoryDb());
+    p.append('state', stateWith());
+    const j = chain();
+    const msgs: LogMessage[] = [];
+    for (let i = 0; i < 10_000; i++) {
+      const date = `2026-${String((i % 12) + 1).padStart(2, '0')}-${String((i % 28) + 1).padStart(2, '0')}`;
+      msgs.push(j(`e${i}`, 'ledger.entry', entry(date, [usd(A.checking, -(i + 2)), usd(A.groceries, i + 1), usd(A.dining, 1)], {
+        memo: `Épicerie ${i}`,
+      })));
+    }
+    p.append('journal-2026', msgs);
+    const time = (q: string) => {
+      const t = performance.now();
+      const r = p.search(parseQuery(q));
+      return [performance.now() - t, r] as const;
+    };
+    const [text, byText] = time('epicerie 9999');
+    const [amount, byAmount] = time('< 1.00 to:groceries');
+    const [none, byNone] = time('zzz');
+    console.log(`search 10k: text ${text.toFixed(0)} ms, amount ${amount.toFixed(0)} ms, no match ${none.toFixed(0)} ms`);
+    expect(byText.hits.map((h) => h.memo)).toEqual(['Épicerie 9999']);
+    expect(byAmount.hits).toHaveLength(99);
+    expect(byNone.hits).toEqual([]);
   });
 });

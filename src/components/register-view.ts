@@ -20,18 +20,25 @@
  * "Edit" opens the edit dialog for an entry's memo, payee, receipts, and categories (0015).
  * A line cleared by a statement reconciliation is marked, and reversing one warns that
  * the reversal changes a reconciled balance (0018).
+ *
+ * The search field finds transactions across the whole ledger, or in this account only,
+ * by memo, payee, account, amount, and date (0058; the syntax is `parseQuery`). While it
+ * has a query, its results replace the register. "Show" opens a result in a register,
+ * this account's if it is one of the result's, and marks the line.
  */
 
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, query, state } from 'lit/decorators.js';
-import { accountLabel, accountPath, chartOf, type Chart } from '@/core/chart.js';
+import { add, type Amount } from '@/core/amount.js';
+import { accountLabel, accountPath, chartOf, isNominal, type Chart } from '@/core/chart.js';
 import type { EditTarget } from '@/core/edit.js';
 import { isIsoDate, yearOf, type AccountId, type MsgId } from '@/core/ids.js';
 import { ACCOUNT_TYPES, type AccountsDoc, type AccountType, type PayeesDoc } from '@/core/messages.js';
 import { payeeName } from '@/core/payees.js';
 import { defaultReversalDate, inverseSplits, reversalOf } from '@/core/reversal.js';
+import { parseQuery, totals } from '@/core/search-query.js';
 import type { ProjectionClient } from '@/projection/client.js';
-import type { RegisterLine } from '@/projection/projection.js';
+import type { RegisterLine, SearchHit, SearchResult } from '@/projection/projection.js';
 import type { LedgerSpace } from '@/services/ledger-space.js';
 import { today } from './dates.js';
 import type { EditDialog } from './edit-dialog.js';
@@ -63,6 +70,26 @@ function optionsOf(chart: Chart): [AccountType, { id: AccountId; label: string }
       .sort((x, y) => comparePaths(x.path, y.path))
       .map(({ id, path }) => ({ id, label: path.join(' › ') })),
   ]);
+}
+
+/** How long typing pauses before the search runs. */
+const SEARCH_DELAY_MS = 150;
+
+const SEARCH_HINT = 'Search memo, payee, and accounts. Narrow with from:, to:, account:, payee:, memo:, '
+  + 'date:2025-03, after:, before:, < 300, > 50, or 50..300.';
+
+/** Amounts with their commodity, for lists that may mix them. */
+const withCur = (xs: readonly Amount[]) => xs.map((a) => `${formatAmount(a)} ${a.cur}`).join(', ');
+
+/** The accounts a transaction takes money out of and puts it into, each once. */
+function sides(h: SearchHit): { from: AccountId[]; to: AccountId[] } {
+  const from: AccountId[] = [];
+  const to: AccountId[] = [];
+  for (const p of h.postings) {
+    const list = p.amount.amount < 0n ? from : to;
+    if (!list.includes(p.account)) list.push(p.account);
+  }
+  return { from, to };
 }
 
 /** The reversal being drafted in the dialog. */
@@ -101,6 +128,32 @@ export class RegisterView extends LitElement {
 
     select:focus {
       border-color: var(--color-accent);
+    }
+
+    .search {
+      font: inherit;
+      padding: var(--spacing-xs) var(--spacing-sm);
+      background-color: var(--color-bg-highlight);
+      border: 1px solid transparent;
+      border-radius: var(--radius-sm);
+      color: var(--color-text-primary);
+      outline: none;
+      flex: 1 1 16em;
+      min-width: 0;
+    }
+
+    .search:focus {
+      border-color: var(--color-accent);
+    }
+
+    .more {
+      color: var(--color-text-subdued);
+      font-size: var(--font-size-sm);
+      padding: var(--spacing-sm);
+    }
+
+    tr.focused td {
+      background-color: var(--color-bg-highlight);
     }
 
     .toolbar {
@@ -341,6 +394,16 @@ export class RegisterView extends LitElement {
   @property({ attribute: false }) account: AccountId | null = null;
 
   @state() private lines: RegisterLine[] | null = null;
+  /** The account `lines` are for. */
+  private linesFor: AccountId | null = null;
+  @state() private query = '';
+  /** Search only this account's transactions. */
+  @state() private onlyThisAccount = false;
+  @state() private results: SearchResult | null = null;
+  /** A search result to find and mark in the register once its lines load. */
+  @state() private seek: MsgId | null = null;
+  /** The line marked after "Show". */
+  @state() private focused: MsgId | null = null;
   @state() private payees: PayeesDoc | undefined;
   @state() private error = '';
   /** List every line as posted, without collapsing reversed pairs. */
@@ -353,7 +416,12 @@ export class RegisterView extends LitElement {
 
   /** Counts queries, so a slow answer for an account no longer shown is dropped. */
   private generation = 0;
-  private readonly onChange = () => void this.load();
+  private searchGeneration = 0;
+  private searchTimer: ReturnType<typeof setTimeout> | undefined;
+  private readonly onChange = () => {
+    void this.load();
+    if (this.searching) void this.search();
+  };
 
   connectedCallback() {
     super.connectedCallback();
@@ -363,6 +431,7 @@ export class RegisterView extends LitElement {
   disconnectedCallback() {
     super.disconnectedCallback();
     this.projection.removeEventListener('change', this.onChange);
+    clearTimeout(this.searchTimer);
   }
 
   willUpdate(changed: Map<PropertyKey, unknown>) {
@@ -370,10 +439,92 @@ export class RegisterView extends LitElement {
       this.lines = null;
       void this.load();
     }
+    if (changed.has('account') && !this.seek) this.focused = null;
+    if ((changed.has('account') && this.onlyThisAccount) || changed.has('onlyThisAccount')) this.scheduleSearch(0);
   }
 
   updated(changed: Map<PropertyKey, unknown>) {
     if (changed.has('draft') && this.draft && !this.dialog?.open) this.dialog?.showModal();
+    this.findSought();
+  }
+
+  private get searching(): boolean {
+    return this.query.trim() !== '';
+  }
+
+  /** The account a search is limited to, if any. */
+  private get scope(): AccountId | undefined {
+    return this.onlyThisAccount && this.account !== null ? this.account : undefined;
+  }
+
+  private onSearchInput(e: Event) {
+    this.query = (e.target as HTMLInputElement).value;
+    this.focused = null;
+    this.scheduleSearch(SEARCH_DELAY_MS);
+  }
+
+  private scheduleSearch(delay: number) {
+    clearTimeout(this.searchTimer);
+    if (!this.searching) {
+      this.searchGeneration++;
+      this.results = null;
+      return;
+    }
+    this.searchTimer = setTimeout(() => void this.search(), delay);
+  }
+
+  private async search() {
+    const generation = ++this.searchGeneration;
+    const scope = this.scope;
+    try {
+      const [results, payees] = await Promise.all([
+        this.projection.call('search', parseQuery(this.query), scope === undefined ? {} : { account: scope }),
+        this.projection.call('doc', 'ledger/payees') as Promise<PayeesDoc | undefined>,
+      ]);
+      if (generation !== this.searchGeneration) return;
+      this.results = results;
+      this.payees = payees;
+      this.error = '';
+    } catch (err) {
+      if (generation === this.searchGeneration) this.error = errorMessage(err);
+    }
+  }
+
+  /** Opens a search result in a register, then marks its line once the lines load. */
+  private show(h: SearchHit) {
+    const chart = chartOf(this.doc);
+    const accounts = h.postings.map((p) => p.account);
+    const account = this.account !== null && accounts.includes(this.account)
+      ? this.account
+      : (accounts.find((id) => chart.has(id) && !isNominal(chart.get(id))) ?? accounts[0]);
+    if (account === undefined) return;
+    clearTimeout(this.searchTimer);
+    this.searchGeneration++;
+    this.query = '';
+    this.results = null;
+    this.seek = h.txn;
+    if (account !== this.account) {
+      this.dispatchEvent(new CustomEvent<AccountId>('account-selected', { detail: account, bubbles: true }));
+    }
+  }
+
+  /**
+   * Scrolls to the line `seek` names. A line hidden by collapsing (a reversed pair that a
+   * replacement stands for) turns "Show reversals" on and tries again.
+   */
+  private findSought() {
+    const txn = this.seek;
+    if (txn === null || this.searching || this.lines === null || this.linesFor !== this.account) return;
+    const row = this.renderRoot.querySelector<HTMLElement>(`tr[data-txn="${CSS.escape(txn)}"]`);
+    if (row) {
+      this.seek = null;
+      this.focused = txn;
+      row.scrollIntoView({ block: 'center' });
+    } else if (!this.showReversals) {
+      this.showReversals = true;
+    } else {
+      this.seek = null;
+    }
   }
 
   private async load() {
@@ -387,6 +538,7 @@ export class RegisterView extends LitElement {
       ]);
       if (generation !== this.generation) return;
       this.lines = lines;
+      this.linesFor = account;
       this.payees = payees;
       this.error = '';
     } catch (err) {
@@ -400,7 +552,17 @@ export class RegisterView extends LitElement {
     return html`
       <div class="toolbar">
         <h2>Register</h2>
+        <input class="search" type="search" aria-label="Search transactions" .value=${this.query}
+          placeholder="Search, e.g. coffee, from:checking, < 300" title=${SEARCH_HINT}
+          @input=${this.onSearchInput} />
         <div class="controls">
+          ${this.searching && account
+            ? html`<label>
+                <input type="checkbox" .checked=${this.onlyThisAccount}
+                  @change=${(e: Event) => (this.onlyThisAccount = (e.target as HTMLInputElement).checked)} />
+                Only this account
+              </label>`
+            : nothing}
           <label>
             <input type="checkbox" .checked=${this.showReversals}
               @change=${(e: Event) => (this.showReversals = (e.target as HTMLInputElement).checked)} />
@@ -420,7 +582,11 @@ export class RegisterView extends LitElement {
       </div>
 
       ${this.error ? html`<div class="error" role="alert">${this.error}</div>` : nothing}
-      ${account ? this.renderLines(chart, account.type, account.cur) : html`<div class="empty">Choose an account to see its register.</div>`}
+      ${this.searching
+        ? this.renderResults(chart)
+        : account
+          ? this.renderLines(chart, account.type, account.cur)
+          : html`<div class="empty">Choose an account to see its register, or search every account.</div>`}
       ${this.renderDialog(chart)}
       <edit-dialog .ledger=${this.ledger} .doc=${this.doc} .payees=${this.payees}></edit-dialog>
     `;
@@ -457,11 +623,12 @@ export class RegisterView extends LitElement {
     const payee = this.payeeOf(l);
     const tag = l.reversedBy ? 'Reversed' : l.replaces ? 'Corrected' : KIND_TAGS[l.kind];
     const others = l.others.map((id) => accountLabel(chart, id) || id);
-    const rowClass = l.collapsed ? 'collapsed' : l.reversedBy ? 'reversed' : '';
+    const rowClass = [l.collapsed ? 'collapsed' : l.reversedBy ? 'reversed' : '', l.txn === this.focused ? 'focused' : '']
+      .filter(Boolean).join(' ');
     const reversible = l.kind === 'entry' && !l.reversedBy;
     const reenterable = l.kind === 'entry' && l.reversedBy && !l.replacedBy;
     return html`
-      <tr class=${rowClass} title=${l.collapsed ? 'Reversed the same day; the amount is the net' : ''}>
+      <tr class=${rowClass} data-txn=${l.txn} title=${l.collapsed ? 'Reversed the same day; the amount is the net' : ''}>
         <td class="date">${l.date}</td>
         <td class="desc">
           ${payee}${payee && l.memo ? html`<br />` : nothing}${l.memo ? html`<span class="memo">${l.memo}</span>` : nothing}
@@ -476,7 +643,7 @@ export class RegisterView extends LitElement {
         <td class="actions">
           ${l.kind === 'entry'
             ? html`<button class="action" type="button" ?disabled=${this.busy}
-                @click=${() => this.startEdit(l)}>Edit</button>`
+                @click=${() => this.startEdit(l.txn)}>Edit</button>`
             : nothing}
           ${reversible
             ? html`<button class="action" type="button" ?disabled=${this.busy}
@@ -485,6 +652,69 @@ export class RegisterView extends LitElement {
               ? html`<button class="action" type="button" ?disabled=${this.busy}
                   @click=${() => this.reenter(l)}>Re-enter</button>`
               : nothing}
+        </td>
+      </tr>
+    `;
+  }
+
+  private renderResults(chart: Chart) {
+    const r = this.results;
+    if (r === null) return html`<div class="empty">Searching…</div>`;
+    if (r.hits.length === 0) return html`<div class="empty">No transactions match.</div>`;
+    return html`
+      <div class="scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th>Description</th>
+              <th>From → To</th>
+              <th class="num">Amount</th>
+              <th aria-label="Actions"></th>
+            </tr>
+          </thead>
+          <tbody>
+            ${r.hits.map((h) => this.renderHit(h, chart))}
+          </tbody>
+        </table>
+      </div>
+      ${r.more ? html`<div class="more">Showing the newest ${r.hits.length} matches. Narrow the search to see older ones.</div>` : nothing}
+    `;
+  }
+
+  private renderHit(h: SearchHit, chart: Chart) {
+    const payee = h.payee ? payeeName(this.payees, h.payee) : '';
+    const tag = h.reversedBy ? 'Reversed' : h.replaces ? 'Corrected' : KIND_TAGS[h.kind];
+    const label = (id: AccountId) => accountLabel(chart, id) || id;
+    const { from, to } = sides(h);
+    const scope = this.scope;
+    const type = scope === undefined ? undefined : chart.get(scope)?.type;
+    let amounts: Amount[];
+    if (scope !== undefined && type !== undefined) {
+      const mine = new Map<string, Amount>();
+      for (const p of h.postings.filter((q) => q.account === scope)) {
+        const prev = mine.get(p.amount.cur);
+        mine.set(p.amount.cur, prev ? add(prev, p.amount) : p.amount);
+      }
+      amounts = [...mine.values()].map((a) => shownAs(type, a));
+    } else {
+      amounts = totals(h.postings);
+    }
+    return html`
+      <tr class=${h.reversedBy ? 'reversed' : ''}>
+        <td class="date">${h.date}</td>
+        <td class="desc">
+          ${payee}${payee && h.memo ? html`<br />` : nothing}${h.memo ? html`<span class="memo">${h.memo}</span>` : nothing}
+          ${tag ? html`<span class="tag">${tag}</span>` : nothing}
+        </td>
+        <td class="others">${from.map(label).join(', ') || '—'} → ${to.map(label).join(', ') || '—'}</td>
+        <td class="num amount ${amounts.some((a) => a.amount < 0n) ? 'negative' : ''}">${withCur(amounts)}</td>
+        <td class="actions">
+          <button class="action" type="button" @click=${() => this.show(h)}>Show</button>
+          ${h.kind === 'entry'
+            ? html`<button class="action" type="button" ?disabled=${this.busy}
+                @click=${() => this.startEdit(h.txn)}>Edit</button>`
+            : nothing}
         </td>
       </tr>
     `;
@@ -554,10 +784,10 @@ export class RegisterView extends LitElement {
     return target;
   }
 
-  private async startEdit(l: RegisterLine) {
+  private async startEdit(txn: MsgId) {
     this.error = '';
     try {
-      const target = await this.projection.call('editTarget', l.txn);
+      const target = await this.projection.call('editTarget', txn);
       if (!target) throw new Error('That entry is no longer in the local books.');
       this.editDialog?.open(target);
     } catch (err) {

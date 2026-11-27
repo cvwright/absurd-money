@@ -322,6 +322,15 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   again. Re-entering a reversed entry carries its effective receipts
   over to the replacement, where they can be removed before posting.
   `manualEntry` takes `receipts`.
+- Register search (0058). A search field on the register finds
+  transactions across the ledger, or in the open account only, by
+  memo, payee, and account name, ignoring case and accents. Keywords
+  narrow it: `from:`, `to:`, `account:`, `payee:`, `memo:`, `date:`,
+  `after:`, `before:`, comparisons like `< 300`, and ranges like
+  `50..300`. Amounts compare exactly. "Show" opens a result in a
+  register with its line marked. Core adds `search-query.ts`
+  (`parseQuery`, `resolveTerms`, `matches`), and the projection adds
+  `search`.
 
 ### Changed
 

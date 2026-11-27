@@ -42,6 +42,7 @@ import type { EditTarget } from '@/core/edit.js';
 import { foldRecon, type ReconSummary } from '@/core/recon.js';
 import { isInverse, type ReversalTarget } from '@/core/reversal.js';
 import type { JournalSplit } from '@/core/review.js';
+import { foldText, matches, resolveTerms, type SearchTerm, type SearchTxn } from '@/core/search-query.js';
 
 /** The log's schema. Changing it means downloading every topic again. */
 export const LOG_VERSION = 1;
@@ -162,6 +163,47 @@ export interface RegisterLine {
    */
   readonly collapsed?: true;
 }
+
+/** One transaction found by `search`, with every posting, after edits. */
+export interface SearchHit {
+  readonly txn: MsgId;
+  readonly kind: TxnKind;
+  readonly topic: string;
+  readonly index: number;
+  readonly date: IsoDate;
+  readonly ts: number;
+  readonly payee?: PayeeId;
+  readonly memo?: string;
+  /** In split order, with the effective accounts. */
+  readonly postings: readonly { readonly split: number; readonly account: AccountId; readonly amount: Amount }[];
+  readonly reverses?: MsgId;
+  readonly reversedBy?: MsgId;
+  readonly replaces?: MsgId;
+  readonly replacedBy?: MsgId;
+}
+
+export interface SearchOptions {
+  /** Only transactions with a posting to this account. */
+  readonly account?: AccountId;
+  /** At most this many hits. Default 200. */
+  readonly limit?: number;
+}
+
+export interface SearchResult {
+  /** Newest first: by date, then by chain position. */
+  readonly hits: readonly SearchHit[];
+  /** More transactions matched than `limit`. */
+  readonly more: boolean;
+}
+
+/** How many candidates `search` checks per round trip for their postings. */
+const SEARCH_CHUNK = 500;
+
+/**
+ * Widens a range filter on `approx` so it never drops a true match. `approx` is within a
+ * few ulps of the exact value, and a sum of them within a few more; this is far wider.
+ */
+const loose = (x: number, dir: -1 | 1) => x + dir * (Math.abs(x) * 1e-9 + 1e-12);
 
 const LOG_TABLES = ['meta', 'log', 'watermarks'];
 
@@ -321,6 +363,12 @@ export class Projection {
    */
   static open(db: Database): Projection {
     const p = new Projection(db);
+    // Text as `search` folds it, so SQL narrows by the same rule that `matches` checks.
+    db.createFunction('search_fold', {
+      xFunc: (_ctx, v) => (typeof v === 'string' ? foldText(v) : null),
+      arity: 1,
+      deterministic: true,
+    });
     p.db.transaction(() => p.migrate());
     return p;
   }
@@ -778,6 +826,152 @@ export class Projection {
       running.set(l.amount.cur, balance);
       return { ...l, balance };
     });
+  }
+
+  /**
+   * The transactions matching every term of a parsed query (`parseQuery`), newest first.
+   * Payee and account names resolve against the current State documents each time, so
+   * renames apply at once. SQL only narrows the candidates: it may let through more than
+   * match, never fewer, and `matches` decides each one exactly, amounts as `bigint`.
+   */
+  search(terms: readonly SearchTerm[], options: SearchOptions = {}): SearchResult {
+    const limit = options.limit ?? 200;
+    const none: SearchResult = { hits: [], more: false };
+    if (terms.length === 0) return none;
+    const chart = chartOf(this.doc('ledger/accounts') ?? EMPTY_CHART);
+    const resolved = resolveTerms(terms, chart, this.doc('ledger/payees'));
+
+    const where: string[] = [];
+    const bind: BindableValue[] = [];
+    const marks = (xs: readonly BindableValue[]) => {
+      bind.push(...xs);
+      return xs.map(() => '?').join(', ');
+    };
+    // Not a correlated EXISTS: SQLite would answer that through postings_account, once per
+    // transaction, scanning every posting to the account each time.
+    const postingTo = (ids: Iterable<AccountId>, sign = '') =>
+      `t.id IN (SELECT p.txn FROM postings p WHERE p.account IN (${marks([...ids])})${sign})`;
+    const memoHas = (text: string) => `instr(search_fold(t.memo), ${marks([text])}) > 0`;
+    const between = (expr: string, min?: number, max?: number) =>
+      [
+        ...(min === undefined ? [] : [`${expr} >= ${marks([loose(min, -1)])}`]),
+        ...(max === undefined ? [] : [`${expr} <= ${marks([loose(max, 1)])}`]),
+      ].join(' AND ') || '1';
+    // Any posting, or any commodity's total, could be what an amount is compared with.
+    const amountNear = (min?: number, max?: number) =>
+      `(EXISTS (SELECT 1 FROM postings p WHERE p.txn = t.id AND ${between('ABS(p.approx)', min, max)})
+        OR EXISTS (SELECT 1 FROM postings p WHERE p.txn = t.id AND p.approx > 0 GROUP BY p.cur
+                   HAVING ${between('SUM(p.approx)', min, max)}))`;
+
+    if (options.account !== undefined) where.push(postingTo([options.account]));
+    for (const [i, t] of terms.entries()) {
+      const r = resolved[i];
+      switch (t.kind) {
+        case 'text': {
+          const any = [memoHas(t.text)];
+          if (r.payees.size > 0) any.push(`t.payee IN (${marks([...r.payees])})`);
+          if (r.accounts.size > 0) any.push(postingTo(r.accounts));
+          if (t.amount) any.push(amountNear(approx(t.amount), approx(t.amount)));
+          where.push(`(${any.join(' OR ')})`);
+          break;
+        }
+        case 'from':
+        case 'to':
+        case 'account':
+          if (r.accounts.size === 0) return none;
+          where.push(postingTo(r.accounts, t.kind === 'from' ? " AND p.amount LIKE '-%'" : t.kind === 'to' ? " AND p.amount NOT LIKE '-%'" : ''));
+          break;
+        case 'payee':
+          if (r.payees.size === 0) return none;
+          where.push(`t.payee IN (${marks([...r.payees])})`);
+          break;
+        case 'memo':
+          where.push(memoHas(t.text));
+          break;
+        case 'amount':
+          where.push(amountNear(t.min && approx(t.min.value), t.max && approx(t.max.value)));
+          break;
+        case 'date': {
+          if (t.min !== undefined) where.push(`t.date >= ${marks([t.min])}`);
+          if (t.max !== undefined) where.push(`t.date <= ${marks([t.max])}`);
+          // Entries and reversals route by their date's year, so only those segments hold them.
+          const [y0, y1] = [Number(t.min?.slice(0, 4)), Number(t.max?.slice(0, 4))];
+          if (Number.isInteger(y0) && Number.isInteger(y1) && y0 <= y1 && y1 - y0 < 100) {
+            where.push(`t.topic IN (${marks(Array.from({ length: y1 - y0 + 1 }, (_, k) => segmentOf(y0 + k)))})`);
+          }
+          break;
+        }
+      }
+    }
+
+    const candidates = this.db.selectObjects(
+      `SELECT t.id, t.kind, t.topic, t.idx, t.date, t.ts, t.payee, t.memo, t.reverses, t.replaces FROM txns t
+       WHERE ${where.join(' AND ')}
+       ORDER BY t.date DESC, t.topic DESC, t.idx DESC`,
+      bind,
+    );
+
+    const hits: SearchHit[] = [];
+    for (let at = 0; at < candidates.length && hits.length <= limit; at += SEARCH_CHUNK) {
+      const chunk = candidates.slice(at, at + SEARCH_CHUNK);
+      const ids = chunk.map((r) => r.id as string);
+      const postings = new Map<string, SearchHit['postings'][number][]>();
+      for (const p of this.db.selectObjects(
+        `SELECT txn, split, account, amount, exp, cur FROM postings WHERE txn IN (${ids.map(() => '?').join(', ')})
+         ORDER BY txn, split`,
+        ids,
+      )) {
+        let list = postings.get(p.txn as string);
+        if (!list) postings.set(p.txn as string, (list = []));
+        list.push({
+          split: p.split as number,
+          account: p.account as AccountId,
+          amount: { amount: BigInt(p.amount as string), exp: p.exp as number, cur: commodity(p.cur as string) },
+        });
+      }
+      for (const r of chunk) {
+        const hit: SearchHit = {
+          txn: r.id as MsgId,
+          kind: r.kind as TxnKind,
+          topic: r.topic as string,
+          index: r.idx as number,
+          date: r.date as IsoDate,
+          ts: r.ts as number,
+          postings: postings.get(r.id as string) ?? [],
+          ...(r.payee !== null && { payee: r.payee as PayeeId }),
+          ...(r.memo !== null && { memo: r.memo as string }),
+          ...(r.reverses !== null && { reverses: r.reverses as MsgId }),
+          ...(r.replaces !== null && { replaces: r.replaces as MsgId }),
+        };
+        if (!matches(terms, resolved, hit satisfies SearchTxn, options.account)) continue;
+        hits.push(hit);
+        if (hits.length > limit) break;
+      }
+    }
+
+    const more = hits.length > limit;
+    const shown = hits.slice(0, limit);
+    if (shown.length === 0) return none;
+    const links = new Map(
+      this.db
+        .selectObjects(
+          `SELECT t.id, ${REVERSED_BY} AS reversed_by, ${REPLACED_BY} AS replaced_by FROM txns t
+           WHERE t.id IN (${shown.map(() => '?').join(', ')})`,
+          shown.map((h) => h.txn),
+        )
+        .map((r) => [r.id as string, r]),
+    );
+    return {
+      more,
+      hits: shown.map((h) => {
+        const l = links.get(h.txn);
+        return {
+          ...h,
+          ...(l?.reversed_by != null && { reversedBy: l.reversed_by as MsgId }),
+          ...(l?.replaced_by != null && { replacedBy: l.replaced_by as MsgId }),
+        };
+      }),
+    };
   }
 
   /**

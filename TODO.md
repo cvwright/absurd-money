@@ -16,7 +16,9 @@ Next ID: 0064
 
 ## Later
 
-- [ ] 0058 Search the register by memo, payee, account, and amount
+- [ ] 0062 Search suggestions and chips, like Mac Mail: typing offers
+      "Payee: …", "Account: …", "Memo contains: …", and a picked
+      suggestion becomes a token that matches that exact ID
 - [ ] 0059 Items: the `ledger/items` document, `items` on
       `ledger.entry` and `ledger.edit` (v1, amended in place), and an
       item page listing its entries and receipts. See
