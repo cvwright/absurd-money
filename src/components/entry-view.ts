@@ -36,7 +36,7 @@ import { defaultReversalDate, type ReversalTarget } from '@/core/reversal.js';
 import type { ProjectionClient } from '@/projection/client.js';
 import { InvalidEntryError, type LedgerSpace } from '@/services/ledger-space.js';
 import { today } from './dates.js';
-import { amountOf, comparePaths, errorMessage, formatAmount, payeeField } from './forms.js';
+import { amountOf, comparePaths, errorMessage, formatAmount, payeeField, TYPE_LABELS } from './forms.js';
 import { openReceipt, receiptStyles, receiptsField, uploadReceipts, type Receipt } from './receipts.js';
 
 /** A reversed entry to re-enter, as `re-enter` events carry it. */
@@ -50,14 +50,6 @@ export interface ReEnter {
   /** The entry's effective receipts, which the replacement carries over. */
   readonly receipts?: readonly BlobRef[];
 }
-
-const TYPE_LABELS: Record<AccountType, string> = {
-  asset: 'Assets',
-  liability: 'Liabilities',
-  equity: 'Equity',
-  income: 'Income',
-  expense: 'Expenses',
-};
 
 interface LineInput {
   account: AccountId | '';

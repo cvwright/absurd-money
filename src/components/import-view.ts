@@ -38,7 +38,7 @@ import type { ProjectionClient } from '@/projection/client.js';
 import { approve, type Approval, type ReviewProjection } from '@/services/import-review.js';
 import type { LedgerSpace } from '@/services/ledger-space.js';
 import { today } from './dates.js';
-import { comparePaths, errorMessage, formatAmount, shownAs } from './forms.js';
+import { comparePaths, errorMessage, formatAmount, shownAs, TYPE_LABELS } from './forms.js';
 import { viewStyles } from './view-styles.js';
 import './profile-editor.js';
 
@@ -94,14 +94,27 @@ function importableAccounts(chart: Chart): { id: AccountId; label: string }[] {
     .map(({ id, path }) => ({ id, label: path.join(' › ') }));
 }
 
-/** The accounts a row's other side may post to: open, in the same commodity, not the account itself. */
-function categories(chart: Chart, account: AccountId): { id: AccountId; label: string }[] {
+/** A section of the category picker: one account type, its choices sorted by path. */
+type CategoryGroup = readonly [AccountType, readonly { id: AccountId; label: string }[]];
+
+/** Category sections in picker order: spending and income first, then transfer targets. */
+const CATEGORY_ORDER: readonly AccountType[] = ['expense', 'income', 'asset', 'liability', 'equity'];
+
+/**
+ * The accounts a row's other side may post to, by type (0065): open, in the same
+ * commodity, not the account itself. Empty sections are left out.
+ */
+function categories(chart: Chart, account: AccountId): CategoryGroup[] {
   const cur = chart.get(account)?.cur;
-  return [...chart]
-    .filter(([id, a]) => id !== account && a.cur === cur && a.closed_at === undefined)
-    .map(([id]) => ({ id, path: accountPath(chart, id) }))
-    .sort((x, y) => comparePaths(x.path, y.path))
-    .map(({ id, path }) => ({ id, label: path.join(' › ') }));
+  const open = [...chart].filter(([id, a]) => id !== account && a.cur === cur && a.closed_at === undefined);
+  return CATEGORY_ORDER.map((type): CategoryGroup => [
+    type,
+    open
+      .filter(([, a]) => a.type === type)
+      .map(([id]) => ({ id, path: accountPath(chart, id) }))
+      .sort((x, y) => comparePaths(x.path, y.path))
+      .map(({ id, path }) => ({ id, label: path.join(' › ') })),
+  ]).filter(([, opts]) => opts.length > 0);
 }
 
 @customElement('import-view')
@@ -325,7 +338,7 @@ export class ImportView extends LitElement {
 
   private renderRow(
     chart: Chart, r: Review, row: LabeledRow, type: AccountType, cur: Commodity,
-    cats: readonly { id: AccountId; label: string }[],
+    cats: readonly CategoryGroup[],
   ) {
     const c = this.choices.get(row.importId);
     if (!c) return nothing;
@@ -362,7 +375,9 @@ export class ImportView extends LitElement {
                 ${c.kind === 'replace' && pending ? html`<div class="hint">Replaces ${describe(pending)}</div>` : nothing}
                 <select aria-label="Category" @change=${(e: Event) => set({ category: (e.target as HTMLSelectElement).value as AccountId })}>
                   <option value="" ?selected=${c.category === ''} disabled>Choose</option>
-                  ${cats.map((o) => html`<option value=${o.id} ?selected=${o.id === c.category}>${o.label}</option>`)}
+                  ${cats.map(([t, opts]) => html`<optgroup label=${TYPE_LABELS[t]}>
+                    ${opts.map((o) => html`<option value=${o.id} ?selected=${o.id === c.category}>${o.label}</option>`)}
+                  </optgroup>`)}
                 </select>
               </td>
               <td>

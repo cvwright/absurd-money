@@ -51,6 +51,15 @@ export function formatAmount(a: Amount): string {
 }
 
 /** Types whose balances are normally credits, shown with the sign flipped. */
+/** Section labels for account pickers grouped by type. */
+export const TYPE_LABELS: Readonly<Record<AccountType, string>> = {
+  asset: 'Assets',
+  liability: 'Liabilities',
+  equity: 'Equity',
+  income: 'Income',
+  expense: 'Expenses',
+};
+
 const CREDIT_NORMAL: ReadonlySet<AccountType> = new Set(['liability', 'equity', 'income']);
 
 /** An amount posted to an account of `type`, signed the way that type is shown. */

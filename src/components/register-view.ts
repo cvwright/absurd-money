@@ -44,15 +44,7 @@ import { today } from './dates.js';
 import type { EditDialog } from './edit-dialog.js';
 import './edit-dialog.js';
 import type { ReEnter } from './entry-view.js';
-import { comparePaths, errorMessage, formatAmount, shownAs } from './forms.js';
-
-const TYPE_LABELS: Record<AccountType, string> = {
-  asset: 'Assets',
-  liability: 'Liabilities',
-  equity: 'Equity',
-  income: 'Income',
-  expense: 'Expenses',
-};
+import { comparePaths, errorMessage, formatAmount, shownAs, TYPE_LABELS } from './forms.js';
 
 const KIND_TAGS: Record<RegisterLine['kind'], string> = {
   entry: '',

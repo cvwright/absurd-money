@@ -385,6 +385,11 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   scrolls the list sideways instead of clipping them. The notes, the
   approve bar, and the account, file, and profile controls stay at the
   reading width (0064).
+- The category picker on an import row is grouped by type: Expenses,
+  Income, Assets, Liabilities, and Equity, with empty sections left
+  out. Choices keep their parent path, and the set of choices is
+  unchanged. The section labels are the entry form's, now shared from
+  `forms.ts` (0065).
 - Connecting a device with the recovery key now asks the server whether
   the books have a password, instead of assuming they don't and
   offering to set one (which failed with 409) (0053).

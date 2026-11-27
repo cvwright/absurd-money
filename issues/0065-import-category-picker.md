@@ -51,3 +51,15 @@ full. Landing it satisfies that criterion.
   too long to scan.
 - The statement-account picker (`importableAccounts`) lists
   assets and liabilities only, and is out of scope.
+
+## Resolution
+
+2026-11-27. The category select on an import row has one optgroup
+per account type, in the order Expenses, Income, Assets,
+Liabilities, Equity: categories first, then transfer targets. Empty
+sections are omitted. Each choice keeps its `Parent › Child` label,
+and the choices are the same open accounts in the row's commodity,
+less the statement account. `TYPE_LABELS` moved to
+`src/components/forms.ts`, so the entry form, the register filter,
+and import share one set of section labels. The nested tree menu is
+not built.
