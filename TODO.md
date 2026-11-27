@@ -4,7 +4,7 @@ Open issues, grouped by milestone, in priority order. An issue is open
 if and only if it is listed here. See
 [issues/README.md](issues/README.md) for the workflow.
 
-Next ID: 0064
+Next ID: 0066
 
 ## Milestone 1: Core ledger
 
@@ -13,6 +13,12 @@ Next ID: 0064
 - [ ] 0044 Try passkey unlock on iCloud Keychain, Google Password
       Manager, 1Password, and a hardware key, in Safari, Chrome, and
       Firefox; note which return the PRF at creation
+- [ ] [0064](issues/0064-import-review-width.md) Import review is
+      squeezed into the center of a wide screen, and "Rule…" is
+      clipped to "R"
+- [ ] [0065](issues/0065-import-category-picker.md) Import category
+      picker is one flat list; group it (Expenses, Income, …) or
+      show the account hierarchy
 
 ## Later
 

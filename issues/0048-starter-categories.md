@@ -34,3 +34,6 @@ why, or where to add categories.
 - The starter list is UI copy, not a schema. Account names are
   ordinary user data, and nothing depends on them afterwards.
 - Connecting to an existing space must not offer the starter set.
+- Grouping the import category picker by type is
+  [0065](0065-import-category-picker.md). That issue's sections
+  satisfy the `<optgroup>` criterion above.
