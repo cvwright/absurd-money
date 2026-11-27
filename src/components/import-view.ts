@@ -22,7 +22,7 @@
  * file again picks up where the journal stands.
  */
 
-import { LitElement, html, nothing } from 'lit';
+import { LitElement, css, html, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import type { Commodity } from '@/core/amount.js';
 import { accountPath, chartOf, type Chart } from '@/core/chart.js';
@@ -106,7 +106,57 @@ function categories(chart: Chart, account: AccountId): { id: AccountId; label: s
 
 @customElement('import-view')
 export class ImportView extends LitElement {
-  static styles = viewStyles;
+  static styles = [
+    viewStyles,
+    css`
+      /* The page widens main for this table. Prose, the account and
+         file pickers, and the profile editor stay at the reading width
+         the other pages use. */
+      .reading {
+        max-width: var(--reading-width, 760px);
+        margin-inline: auto;
+      }
+
+      .review,
+      .review * {
+        box-sizing: border-box;
+      }
+
+      /* Control columns stay a fixed size and the description takes
+         the rest. The minimum is those columns plus a readable
+         description, so a narrow viewport scrolls instead of clipping
+         the last control. */
+      .review table {
+        min-width: 76rem;
+        table-layout: fixed;
+      }
+
+      .review col.check { width: 2.5rem; }
+      .review col.date { width: 7.5rem; }
+      .review col.amount { width: 9rem; }
+      .review col.action { width: 11.5rem; }
+      .review col.category { width: 14rem; }
+      .review col.payee { width: 12rem; }
+      .review col.rule { width: 5.5rem; }
+
+      .review select,
+      .review input:not([type='checkbox']) {
+        width: 100%;
+      }
+
+      .review td.desc {
+        overflow-wrap: anywhere;
+      }
+
+      .review .rule {
+        white-space: nowrap;
+      }
+
+      .review .hint {
+        display: block;
+      }
+    `,
+  ];
 
   @property({ attribute: false }) ledger!: LedgerSpace;
   @property({ attribute: false }) projection!: ProjectionClient;
@@ -154,49 +204,65 @@ export class ImportView extends LitElement {
   render() {
     const chart = chartOf(this.doc);
     const options = importableAccounts(chart);
+    const account = this.account;
     return html`
-      <div class="toolbar">
-        <h2>Import</h2>
-        <select aria-label="Account" @change=${this.pickAccount}>
-          <option value="" ?selected=${this.account === null} disabled>Choose an account</option>
-          ${options.map((o) => html`<option value=${o.id} ?selected=${o.id === this.account}>${o.label}</option>`)}
-        </select>
+      <div class="reading">
+        <div class="toolbar">
+          <h2>Import</h2>
+          <select aria-label="Account" @change=${this.pickAccount}>
+            <option value="" ?selected=${account === null} disabled>Choose an account</option>
+            ${options.map((o) => html`<option value=${o.id} ?selected=${o.id === account}>${o.label}</option>`)}
+          </select>
+        </div>
+        <p class="intro">
+          Import a CSV statement from your bank or card. Nothing posts until you approve it,
+          and rows already imported are never imported again.
+        </p>
+        ${this.posted ? html`<p class="posted" role="status">${this.posted}</p>` : nothing}
+        ${this.error ? html`<p class="error" role="alert">${this.error}</p>` : nothing}
+        ${options.length === 0
+          ? html`<p class="empty">Add an asset or liability account to import into it.</p>`
+          : account === null
+            ? html`<p class="empty">Choose the account the statement is for.</p>`
+            : this.renderAccount(chart, account)}
       </div>
-      <p class="intro">
-        Import a CSV statement from your bank or card. Nothing posts until you approve it,
-        and rows already imported are never imported again.
-      </p>
-      ${this.posted ? html`<p class="posted" role="status">${this.posted}</p>` : nothing}
-      ${this.error ? html`<p class="error" role="alert">${this.error}</p>` : nothing}
-      ${options.length === 0
-        ? html`<p class="empty">Add an asset or liability account to import into it.</p>`
-        : this.account === null
-          ? html`<p class="empty">Choose the account the statement is for.</p>`
-          : this.renderAccount(chart, this.account)}
+      ${options.length > 0 && account !== null ? this.renderReadyReview(chart, account) : nothing}
     `;
   }
 
+  /** The file picker, and the profile editor until a statement is ready to review. */
   private renderAccount(chart: Chart, account: AccountId) {
     const profile = this.profile;
+    const file = this.file;
     return html`
       <div class="fields">
         <label>Statement file
           <input type="file" accept=".csv,text/csv,text/plain" @change=${this.pickFile} />
         </label>
-        ${profile && this.file && !this.editing
+        ${profile && file && !this.editing
           ? html`<button class="link" @click=${() => (this.editing = true)}>Change the profile</button>`
           : nothing}
       </div>
-      ${this.file && (this.editing || !profile)
+      ${file && (this.editing || !profile)
         ? html`<profile-editor .ledger=${this.ledger} .account=${account} .cur=${chart.get(account)!.cur}
-            .file=${this.file.bytes} .profile=${profile}
+            .file=${file.bytes} .profile=${profile}
             @profile-saved=${this.profileSaved} @profile-cancel=${() => (this.editing = false)}></profile-editor>`
-        : this.statement?.account === account && this.review
-          ? this.renderReview(chart, this.statement, this.review)
-          : this.file && this.statement?.account === account
-            ? html`<p class="empty">Loading…</p>`
-            : nothing}
+        : file && this.statement?.account === account && !this.review
+          ? html`<p class="empty">Loading…</p>`
+          : nothing}
     `;
+  }
+
+  /**
+   * The review, once the file has been read and the profile editor is closed. Kept out of
+   * `.reading` so the table can use the width of the page.
+   */
+  private renderReadyReview(chart: Chart, account: AccountId) {
+    if (this.file && (this.editing || !this.profile)) return nothing;
+    const statement = this.statement;
+    const review = this.review;
+    if (!statement || statement.account !== account || !review) return nothing;
+    return this.renderReview(chart, statement, review);
   }
 
   private renderReview(chart: Chart, s: Statement, r: Review) {
@@ -208,7 +274,7 @@ export class ImportView extends LitElement {
     for (const k of s.mapped.skipped) skipped.set(k.reason, (skipped.get(k.reason) ?? 0) + 1);
     const ready = this.approvals(r).length;
 
-    return html`
+    const summary = html`
       <p class="note">
         ${s.name}: ${s.labeled.length} rows${seen ? html`, ${seen} already imported` : nothing}${[...skipped]
           .map(([reason, n]) => html`, ${n} skipped (${SKIP_TEXT[reason]})`)}.
@@ -219,33 +285,41 @@ export class ImportView extends LitElement {
             hand: ${s.mapped.flagged.map((f) => `line ${f.line}, ${f.date}, ${f.description.trim()}`).join('; ')}.
           </p>`
         : nothing}
-      ${r.fresh.length === 0
-        ? html`<p class="empty">Nothing new to import.</p>`
-        : html`
-            <datalist id="import-payees">
-              ${payeeChoices(r.payees).map((p) => html`<option value=${p.name}></option>`)}
-            </datalist>
-            <div class="scroll">
-              <table>
-                <thead>
-                  <tr>
-                    <th><input type="checkbox" aria-label="All" .checked=${r.fresh.every((x) => this.choices.get(x.importId)?.include)}
-                      @change=${(e: Event) => this.includeAll(r, (e.target as HTMLInputElement).checked)} /></th>
-                    <th>Date</th><th>Description</th><th class="num">Amount</th><th>Action</th><th>Category</th><th>Payee</th><th></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  ${r.fresh.map((row) => this.renderRow(chart, r, row, type, cur, cats))}
-                </tbody>
-              </table>
-            </div>
-            <div class="buttons">
-              <span class="note">Unticked rows, and rows with no category, are left for later.</span>
-              <button class="primary" ?disabled=${this.busy || ready === 0} @click=${() => void this.approveAll(r)}>
-                ${this.busy ? 'Posting…' : `Approve ${ready} ${ready === 1 ? 'row' : 'rows'}`}
-              </button>
-            </div>
-          `}
+    `;
+    if (r.fresh.length === 0) {
+      return html`<div class="reading">${summary}<p class="empty">Nothing new to import.</p></div>`;
+    }
+    return html`
+      <div class="reading">${summary}</div>
+      <datalist id="import-payees">
+        ${payeeChoices(r.payees).map((p) => html`<option value=${p.name}></option>`)}
+      </datalist>
+      <div class="scroll review">
+        <table>
+          <colgroup>
+            <col class="check" /><col class="date" /><col class="desc" /><col class="amount" />
+            <col class="action" /><col class="category" /><col class="payee" /><col class="rule" />
+          </colgroup>
+          <thead>
+            <tr>
+              <th><input type="checkbox" aria-label="All" .checked=${r.fresh.every((x) => this.choices.get(x.importId)?.include)}
+                @change=${(e: Event) => this.includeAll(r, (e.target as HTMLInputElement).checked)} /></th>
+              <th>Date</th><th>Description</th><th class="num">Amount</th><th>Action</th><th>Category</th><th>Payee</th><th></th>
+            </tr>
+          </thead>
+          <tbody>
+            ${r.fresh.map((row) => this.renderRow(chart, r, row, type, cur, cats))}
+          </tbody>
+        </table>
+      </div>
+      <div class="reading">
+        <div class="buttons">
+          <span class="note">Unticked rows, and rows with no category, are left for later.</span>
+          <button class="primary" ?disabled=${this.busy || ready === 0} @click=${() => void this.approveAll(r)}>
+            ${this.busy ? 'Posting…' : `Approve ${ready} ${ready === 1 ? 'row' : 'rows'}`}
+          </button>
+        </div>
+      </div>
     `;
   }
 
@@ -269,7 +343,7 @@ export class ImportView extends LitElement {
     return html`<tr>
       <td><input type="checkbox" .checked=${c.include} @change=${(e: Event) => set({ include: (e.target as HTMLInputElement).checked })} /></td>
       <td class="date">${row.date}</td>
-      <td>
+      <td class="desc">
         ${rowMemo(row)}${row.memo?.trim() ? html` <span class="memo">${row.memo.trim()}</span>` : nothing}
         ${failure ? html`<div class="error">${failure}</div>` : nothing}
       </td>
@@ -296,7 +370,7 @@ export class ImportView extends LitElement {
                   @input=${(e: Event) => set({ payee: (e.target as HTMLInputElement).value })} />
                 ${cleanPayeeName(c.payee) !== '' && !findPayee(r.payees, cleanPayeeName(c.payee)) ? html`<span class="hint">new</span>` : nothing}
               </td>
-              <td><button class="link" title="Always categorize rows like this one" @click=${() => void this.makeRule(row, c)}>Rule…</button></td>
+              <td class="rule"><button class="link" title="Always categorize rows like this one" @click=${() => void this.makeRule(row, c)}>Rule…</button></td>
             `}
     </tr>`;
   }

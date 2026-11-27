@@ -116,6 +116,9 @@ export class MoneyApp extends LitElement {
       display: block;
       min-height: 100vh;
       min-height: 100dvh;
+      /* Content width of main and nav. The import page widens main
+         and keeps its prose at this width. */
+      --reading-width: 760px;
     }
 
     h1,
@@ -174,7 +177,7 @@ export class MoneyApp extends LitElement {
     nav {
       display: flex;
       gap: var(--spacing-xs);
-      max-width: 760px;
+      max-width: var(--reading-width);
       margin: 0 auto;
       padding: var(--spacing-sm) var(--spacing-md) 0;
     }
@@ -192,9 +195,14 @@ export class MoneyApp extends LitElement {
     }
 
     main {
-      max-width: 760px;
+      max-width: var(--reading-width);
       margin: 0 auto;
       padding: var(--spacing-lg) var(--spacing-md);
+    }
+
+    /* The import review table needs the width of the screen (0064). */
+    main.wide {
+      max-width: none;
     }
 
     .centered {
@@ -366,7 +374,8 @@ export class MoneyApp extends LitElement {
                 @click=${() => this.goTo(page)}>${label}</button>`,
             )}
           </nav>
-          <main @accounts-changed=${(e: CustomEvent<AccountsDoc>) => (this.accounts = e.detail)}
+          <main class=${this.page === 'import' ? 'wide' : ''}
+            @accounts-changed=${(e: CustomEvent<AccountsDoc>) => (this.accounts = e.detail)}
             @account-selected=${this.openRegister}
             @re-enter=${(e: CustomEvent<ReEnter>) => ((this.reEnter = e.detail), (this.page = 'entry'))}
             @re-enter-done=${() => (this.reEnter = null)}>

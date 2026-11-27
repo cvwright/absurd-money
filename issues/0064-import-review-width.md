@@ -39,3 +39,14 @@ so the last control is clipped and there is nothing to scroll to.
 - The 760px cap is shared by every page. This issue is the import
   review list; leave the other pages alone unless the same clip
   shows up there.
+
+## Resolution
+
+2026-11-27. On the import page, `main` drops the 760px cap. The
+review table fills that width: the controls keep a fixed size and
+the description takes the rest, with a minimum so a 16:9 desktop
+shows the category, the payee, and "Rule…" without scrolling. Below
+that minimum the table scrolls sideways instead of clipping the last
+column. The account and file pickers, the profile editor, the notes,
+and the approve bar stay in a reading column of that same 760px, and
+every other page keeps the cap.

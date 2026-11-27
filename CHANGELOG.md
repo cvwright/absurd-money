@@ -380,6 +380,11 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The import review list uses the width of a wide screen, so the
+  category, payee, and "Rule…" controls stay visible. A narrow window
+  scrolls the list sideways instead of clipping them. The notes, the
+  approve bar, and the account, file, and profile controls stay at the
+  reading width (0064).
 - Connecting a device with the recovery key now asks the server whether
   the books have a password, instead of assuming they don't and
   offering to set one (which failed with 409) (0053).
