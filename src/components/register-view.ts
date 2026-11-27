@@ -25,10 +25,11 @@
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, query, state } from 'lit/decorators.js';
 import { accountLabel, accountPath, chartOf, type Chart } from '@/core/chart.js';
+import type { EditTarget } from '@/core/edit.js';
 import { isIsoDate, yearOf, type AccountId, type MsgId } from '@/core/ids.js';
 import { ACCOUNT_TYPES, type AccountsDoc, type AccountType, type PayeesDoc } from '@/core/messages.js';
 import { payeeName } from '@/core/payees.js';
-import { defaultReversalDate, inverseSplits, reversalOf, type ReversalTarget } from '@/core/reversal.js';
+import { defaultReversalDate, inverseSplits, reversalOf } from '@/core/reversal.js';
 import type { ProjectionClient } from '@/projection/client.js';
 import type { RegisterLine } from '@/projection/projection.js';
 import type { LedgerSpace } from '@/services/ledger-space.js';
@@ -66,7 +67,7 @@ function optionsOf(chart: Chart): [AccountType, { id: AccountId; label: string }
 
 /** The reversal being drafted in the dialog. */
 interface Draft {
-  target: ReversalTarget;
+  target: EditTarget;
   date: string;
   memo: string;
   /** The entry's own memo and payee name, for re-entering it. */
@@ -546,9 +547,9 @@ export class RegisterView extends LitElement {
     `;
   }
 
-  /** The entry `id` as the projection holds it now. */
-  private async target(id: MsgId): Promise<ReversalTarget> {
-    const target = await this.projection.call('reversalTarget', id);
+  /** The entry `id` as the projection holds it now, with its effective fields. */
+  private async target(id: MsgId): Promise<EditTarget> {
+    const target = await this.projection.call('editTarget', id);
     if (!target) throw new Error('That entry is no longer in the local books.');
     return target;
   }
@@ -584,7 +585,10 @@ export class RegisterView extends LitElement {
     try {
       const target = await this.target(l.txn);
       if (target.replacedBy) throw new Error('That entry has already been replaced.');
-      this.fireReEnter({ target, ...(l.memo !== undefined && { memo: l.memo }), ...(l.payee && { payee: this.payeeOf(l) }) });
+      this.fireReEnter({
+        target, receipts: target.receipts,
+        ...(l.memo !== undefined && { memo: l.memo }), ...(l.payee && { payee: this.payeeOf(l) }),
+      });
     } catch (err) {
       this.error = errorMessage(err);
     }
@@ -616,6 +620,7 @@ export class RegisterView extends LitElement {
       if (thenReEnter) {
         this.fireReEnter({
           target: { ...d.target, reversedBy: id },
+          receipts: d.target.receipts,
           ...(d.entryMemo !== undefined && { memo: d.entryMemo }),
           ...(d.entryPayee && { payee: d.entryPayee }),
         });

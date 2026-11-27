@@ -11,7 +11,7 @@
 
 import { canonical, neg, sumByCommodity, type Amount, type Commodity, type Decimal } from './amount.js';
 import { accountLabel, type Chart } from './chart.js';
-import type { AccountId, IsoDate, MsgId, PayeeId } from './ids.js';
+import type { AccountId, BlobRef, IsoDate, MsgId, PayeeId } from './ids.js';
 import type { Account, Entry, Split } from './messages.js';
 import { entryProblems } from './validate.js';
 
@@ -29,6 +29,8 @@ export interface ManualInput {
   readonly payee?: PayeeId;
   /** The reversed entry this one replaces (0042). */
   readonly replaces?: MsgId;
+  /** Receipts already uploaded, in order (0057). */
+  readonly receipts?: readonly BlobRef[];
 }
 
 export type ManualResult =
@@ -101,6 +103,7 @@ export function manualEntry(input: ManualInput, chart: Chart): ManualResult {
     ...(input.payee ? { payee: input.payee } : {}),
     ...(input.memo?.trim() ? { memo: input.memo.trim() } : {}),
     ...(input.replaces ? { replaces: input.replaces } : {}),
+    ...(input.receipts?.length ? { receipts: input.receipts } : {}),
   };
   // The construction above should already guarantee these; check anyway.
   const invalid = entryProblems(entry, chart);

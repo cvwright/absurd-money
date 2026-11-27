@@ -17,9 +17,6 @@ Next ID: 0062
 - [ ] 0044 Try passkey unlock on iCloud Keychain, Google Password
       Manager, 1Password, and a hardware key, in Safari, Chrome, and
       Firefox; note which return the PRF at creation
-- [ ] 0057 Attach receipts (PDF or images) in the new-entry form, not
-      only through Edit afterwards; `ledger.entry` already carries
-      `receipts`
 
 ## Later
 

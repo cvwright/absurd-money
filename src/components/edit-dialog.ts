@@ -7,10 +7,7 @@
  * locked or reversed entry keeps its categories, but its memo, payee, and receipts can
  * still change.
  *
- * Receipts picked here are encrypted and uploaded when the edit is saved. A receipt is
- * opened by downloading it and showing it from a blob URL. Its type is sniffed from its
- * first bytes and limited to PDF and common images, so a receipt can never be shown as
- * HTML or SVG in the app's origin; anything else downloads.
+ * Receipts picked here are encrypted and uploaded when the edit is saved (receipts.ts).
  *
  * The payee is typed by name, as on the entry form; a new name is added to
  * `ledger/payees` when the edit is saved (0036).
@@ -22,28 +19,13 @@ import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, query, state } from 'lit/decorators.js';
 import { accountLabel, accountPath, chartOf, isNominal, type Chart } from '@/core/chart.js';
 import { canRecategorize, editOf, type EditTarget } from '@/core/edit.js';
-import type { AccountId, BlobRef, PayeeId } from '@/core/ids.js';
+import type { AccountId, PayeeId } from '@/core/ids.js';
 import { isPostable } from '@/core/manual.js';
 import type { AccountsDoc, PayeesDoc } from '@/core/messages.js';
 import { cleanPayeeName, findPayee, payeeName } from '@/core/payees.js';
 import type { LedgerSpace } from '@/services/ledger-space.js';
 import { comparePaths, errorMessage, formatAmount, payeeField } from './forms.js';
-
-/** A receipt already on the entry, or a file picked here and not yet uploaded. */
-type Receipt = { readonly ref: BlobRef } | { readonly file: File };
-
-const RECEIPT_TYPES = 'application/pdf,image/jpeg,image/png,image/gif,image/webp';
-
-/** The type of a receipt from its first bytes: PDF or an image, else a download. */
-function receiptType(b: Uint8Array): string {
-  const at = (offset: number, ...xs: number[]) => xs.every((x, i) => b[offset + i] === x);
-  if (at(0, 0x25, 0x50, 0x44, 0x46)) return 'application/pdf';
-  if (at(0, 0x89, 0x50, 0x4e, 0x47)) return 'image/png';
-  if (at(0, 0xff, 0xd8, 0xff)) return 'image/jpeg';
-  if (at(0, 0x47, 0x49, 0x46, 0x38)) return 'image/gif';
-  if (at(0, 0x52, 0x49, 0x46, 0x46) && at(8, 0x57, 0x45, 0x42, 0x50)) return 'image/webp';
-  return 'application/octet-stream';
-}
+import { openReceipt, receiptStyles, receiptsField, uploadReceipts, type Receipt } from './receipts.js';
 
 /** The open income and expense accounts in `cur`, sorted by path, plus `current`. */
 function categoriesOf(chart: Chart, cur: string, current: AccountId): { id: AccountId; label: string }[] {
@@ -56,7 +38,7 @@ function categoriesOf(chart: Chart, cur: string, current: AccountId): { id: Acco
 
 @customElement('edit-dialog')
 export class EditDialog extends LitElement {
-  static styles = css`
+  static styles = [receiptStyles, css`
     dialog {
       background-color: var(--color-bg-elevated);
       color: var(--color-text-primary);
@@ -70,14 +52,8 @@ export class EditDialog extends LitElement {
       background: rgb(0 0 0 / 50%);
     }
 
-    h3,
-    h4 {
+    h3 {
       margin: 0 0 var(--spacing-sm);
-    }
-
-    h4 {
-      font-size: var(--font-size-sm);
-      color: var(--color-text-secondary);
     }
 
     p {
@@ -162,46 +138,12 @@ export class EditDialog extends LitElement {
       text-align: right;
     }
 
-    ul {
-      list-style: none;
-      margin: 0 0 var(--spacing-sm);
-      padding: 0;
-      font-size: var(--font-size-sm);
-    }
-
-    li {
-      display: flex;
-      align-items: center;
-      gap: var(--spacing-md);
-      padding: var(--spacing-xs) 0;
-    }
-
-    li .name {
-      flex: 1;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-
-    .receipts {
-      margin-bottom: var(--spacing-md);
-    }
-
     button {
       font: inherit;
       border: none;
       cursor: pointer;
       background: none;
       color: inherit;
-    }
-
-    .link {
-      color: var(--color-text-subdued);
-      font-size: var(--font-size-xs);
-    }
-
-    .link:hover {
-      color: var(--color-accent);
     }
 
     .buttons {
@@ -222,7 +164,7 @@ export class EditDialog extends LitElement {
       opacity: 0.5;
       cursor: not-allowed;
     }
-  `;
+  `];
 
   @property({ attribute: false }) ledger!: LedgerSpace;
   @property({ attribute: false }) doc!: AccountsDoc;
@@ -306,27 +248,7 @@ export class EditDialog extends LitElement {
           })}
         </tbody>
       </table>
-      <div class="receipts">
-        <h4>Receipts</h4>
-        ${this.receipts.length > 0
-          ? html`<ul>
-              ${this.receipts.map(
-                (r, i) => html`<li>
-                  <span class="name">${'file' in r ? `${r.file.name} (new)` : `Receipt ${i + 1}`}</span>
-                  <button class="link" type="button" @click=${() => void this.view(r)}>Open</button>
-                  <button class="link" type="button" ?disabled=${this.busy}
-                    @click=${() => (this.receipts = this.receipts.filter((x) => x !== r))}>Remove</button>
-                </li>`,
-              )}
-            </ul>`
-          : nothing}
-        <input type="file" accept=${RECEIPT_TYPES} multiple aria-label="Add receipts" ?disabled=${this.busy}
-          @change=${(e: Event) => {
-            const input = e.target as HTMLInputElement;
-            this.receipts = [...this.receipts, ...[...(input.files ?? [])].map((file) => ({ file }))];
-            input.value = '';
-          }} />
-      </div>
+      ${receiptsField(this.receipts, this.busy, (rs) => (this.receipts = rs), (r) => void this.view(r))}
       <div class="buttons">
         <button type="button" @click=${() => this.dialog?.close()}>Cancel</button>
         <button class="primary" type="button" ?disabled=${this.busy} @click=${() => void this.save()}>
@@ -336,21 +258,10 @@ export class EditDialog extends LitElement {
     `;
   }
 
-  /**
-   * Opens a receipt in a new tab. The tab is opened before the download, while the click
-   * still counts as a user gesture, so a popup blocker lets it through.
-   */
   private async view(r: Receipt) {
-    const w = window.open('', '_blank');
     try {
-      const bytes = 'file' in r ? new Uint8Array(await r.file.arrayBuffer()) : await this.ledger.downloadReceipt(r.ref);
-      const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: receiptType(bytes) }));
-      if (w) w.location.href = url;
-      else window.location.assign(url);
-      // The tab has its own reference once it loads.
-      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      await openReceipt(this.ledger, r);
     } catch (err) {
-      w?.close();
       this.error = `Could not open the receipt: ${errorMessage(err)}`;
     }
   }
@@ -371,10 +282,7 @@ export class EditDialog extends LitElement {
     this.busy = true;
     this.error = '';
     try {
-      const receipts: BlobRef[] = [];
-      for (const r of this.receipts) {
-        receipts.push('file' in r ? await this.ledger.uploadReceipt(new Uint8Array(await r.file.arrayBuffer())) : r.ref);
-      }
+      const receipts = await uploadReceipts(this.ledger, this.receipts);
       // Uploaded files stay on the entry's list if posting fails, so a retry doesn't upload them again.
       this.receipts = receipts.map((ref) => ({ ref }));
       const edit = editOf(t, {

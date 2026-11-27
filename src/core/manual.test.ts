@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { commodity, type Decimal } from './amount.js';
+import type { BlobId, BlobRef } from './ids.js';
 import { encodeMessage } from './messages.js';
 import { describeImbalance, imbalances, isPostable, manualEntry, type ManualLine } from './manual.js';
 import { A, acct, chart, day } from './testing.js';
@@ -8,6 +9,7 @@ const USD = commodity('USD');
 const VTI = commodity('VTI');
 const dec = (amount: bigint, exp = 2): Decimal => ({ amount, exp });
 const D = day('2026-09-14');
+const receipt = (name: string): BlobRef => ({ blob: `B${name.padEnd(43, 'x')}` as BlobId, dek: 'k'.repeat(43) });
 
 describe('manualEntry', () => {
   it('posts N splits in order, with debits positive', () => {
@@ -38,6 +40,18 @@ describe('manualEntry', () => {
       { account: A.dining, amount: dec(100n) },
     ];
     expect(manualEntry({ date: D, lines, memo: '   ' }, chart).entry).not.toHaveProperty('memo');
+  });
+
+  it('carries receipts in order, and leaves out an empty list', () => {
+    const lines: ManualLine[] = [
+      { account: A.checking, amount: dec(-100n) },
+      { account: A.dining, amount: dec(100n) },
+    ];
+    const receipts = [receipt('bill'), receipt('invoice')];
+    const { entry } = manualEntry({ date: D, lines, receipts }, chart);
+    expect(entry!.receipts).toEqual(receipts);
+    expect(() => encodeMessage('ledger.entry', entry!)).not.toThrow();
+    expect(manualEntry({ date: D, lines, receipts: [] }, chart).entry).not.toHaveProperty('receipts');
   });
 
   it('fills a blank amount with the remainder, exactly across exponents', () => {

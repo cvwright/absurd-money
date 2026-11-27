@@ -314,6 +314,14 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   envelope that funds exactly one account of the same name shows as
   that account, and renaming it renames both. Core adds
   `withOwnEnvelope`, `withoutEnvelope`, and `soleAccount`.
+- Receipts on new entries (0057). The entry form takes receipts (PDF or
+  images) before posting, with the same picker as the edit dialog, now
+  shared in `receipts.ts`. Files are encrypted and uploaded once the
+  post is confirmed, and the confirmation counts them. Uploaded files
+  stay attached if the post fails, so a retry doesn't upload them
+  again. Re-entering a reversed entry carries its effective receipts
+  over to the replacement, where they can be removed before posting.
+  `manualEntry` takes `receipts`.
 
 ### Changed
 

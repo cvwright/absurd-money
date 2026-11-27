@@ -10,8 +10,12 @@
  * none is added to `ledger/payees` just before the entry posts (0036). Lots are left to
  * a later issue (0027).
  *
+ * Receipts (a bill as a PDF, or a photo) can be attached before posting (0057). They are
+ * encrypted and uploaded once the post is confirmed, and the entry carries them
+ * (receipts.ts).
+ *
  * Given `reenter`, the form is a replacement for a reversed entry (0042): it starts as a
- * copy of that entry, with its effective accounts, memo, and payee, and posts with `replaces`, so the
+ * copy of that entry, with its effective accounts, memo, payee, and receipts, and posts with `replaces`, so the
  * register shows it as the corrected line. Posting or cancelling fires `re-enter-done`.
  */
 
@@ -20,7 +24,9 @@ import { customElement, property, state } from 'lit/decorators.js';
 import { canonical, minor, neg, type Decimal } from '@/core/amount.js';
 import { accountLabel, accountPath, chartOf, type Chart } from '@/core/chart.js';
 import { ParseError } from '@/core/errors.js';
-import { isAccountId, isIsoDate, yearOf, type AccountId, type IsoDate, type MsgId } from '@/core/ids.js';
+import {
+  isAccountId, isIsoDate, yearOf, type AccountId, type BlobRef, type IsoDate, type MsgId,
+} from '@/core/ids.js';
 import {
   describeImbalance, imbalances, isPostable, manualEntry, type ManualLine,
 } from '@/core/manual.js';
@@ -31,6 +37,7 @@ import type { ProjectionClient } from '@/projection/client.js';
 import { InvalidEntryError, type LedgerSpace } from '@/services/ledger-space.js';
 import { today } from './dates.js';
 import { amountOf, comparePaths, errorMessage, formatAmount, payeeField } from './forms.js';
+import { openReceipt, receiptStyles, receiptsField, uploadReceipts, type Receipt } from './receipts.js';
 
 /** A reversed entry to re-enter, as `re-enter` events carry it. */
 export interface ReEnter {
@@ -40,6 +47,8 @@ export interface ReEnter {
   readonly memo?: string;
   /** The name of the entry's effective payee. */
   readonly payee?: string;
+  /** The entry's effective receipts, which the replacement carries over. */
+  readonly receipts?: readonly BlobRef[];
 }
 
 const TYPE_LABELS: Record<AccountType, string> = {
@@ -111,7 +120,7 @@ function lenientLines(inputs: readonly LineInput[], chart: Chart): ManualLine[] 
 
 @customElement('entry-view')
 export class EntryView extends LitElement {
-  static styles = css`
+  static styles = [receiptStyles, css`
     :host {
       display: block;
     }
@@ -301,7 +310,7 @@ export class EntryView extends LitElement {
         grid-column: 1 / -1;
       }
     }
-  `;
+  `];
 
   @property({ attribute: false }) ledger!: LedgerSpace;
   @property({ attribute: false }) projection!: ProjectionClient;
@@ -314,6 +323,7 @@ export class EntryView extends LitElement {
   @state() private payee = '';
   @state() private payees: PayeesDoc | undefined;
   @state() private lines: LineInput[] = [emptyLine(), emptyLine()];
+  @state() private receipts: Receipt[] = [];
   @state() private busy = false;
   @state() private error = '';
   @state() private posted: { id: MsgId; date: IsoDate } | null = null;
@@ -355,6 +365,7 @@ export class EntryView extends LitElement {
     this.date = defaultReversalDate(target, today());
     this.memo = r.memo ?? '';
     this.payee = r.payee ?? '';
+    this.receipts = (r.receipts ?? []).map((ref) => ({ ref }));
     this.lines = target.splits.map((s, i) => {
       const text = formatAmount(s.amount < 0n ? { ...s, amount: -s.amount } : s);
       return { account: target.accounts[i], debit: s.amount > 0n ? text : '', credit: s.amount < 0n ? text : '' };
@@ -363,9 +374,7 @@ export class EntryView extends LitElement {
 
   private stopReplacing() {
     this.replacing = null;
-    this.memo = '';
-    this.payee = '';
-    this.lines = [emptyLine(), emptyLine()];
+    this.clear();
     this.dispatchEvent(new CustomEvent('re-enter-done', { bubbles: true }));
   }
 
@@ -431,6 +440,8 @@ export class EntryView extends LitElement {
                     (s) => html`<div>${describeImbalance(s)}${this.blankFor(s.cur, chart) !== undefined ? ' (filled by the blank line)' : ''}</div>`,
                   )}</span>`}
             </div>
+
+            ${receiptsField(this.receipts, this.busy, (rs) => (this.receipts = rs), (r) => void this.view(r))}
 
             <button class="primary" type="button" ?disabled=${this.busy} @click=${this.post}>
               ${this.replacing ? 'Post replacement' : 'Post entry'}
@@ -508,10 +519,13 @@ export class EntryView extends LitElement {
       const known = findPayee(this.payees, payeeName);
       if (!confirm(this.summary(checked.entry, chart, payeeName, payeeName !== '' && !known))) return;
 
+      // Uploaded files stay on the list if posting fails, so a retry doesn't upload them again.
+      const receipts = await uploadReceipts(this.ledger, this.receipts);
+      this.receipts = receipts.map((ref) => ({ ref }));
       // A new payee is added first, so the entry never cites one that doesn't exist. If
       // the post then fails, the payee stays, unused, for the retry.
       const payee = known ?? (payeeName === '' ? undefined : await this.ledger.addPayee(payeeName));
-      const result = manualEntry({ ...input, payee }, chart);
+      const result = manualEntry({ ...input, payee, receipts }, chart);
       if (result.problems) throw new InvalidEntryError(result.problems);
 
       let replaced: ReversalTarget | undefined;
@@ -526,13 +540,27 @@ export class EntryView extends LitElement {
       const id = await this.ledger.postEntry(result.entry, segmentOpen, replaced);
       if (replacing) this.stopReplacing();
       this.posted = { id, date };
-      this.memo = '';
-      this.payee = '';
-      this.lines = [emptyLine(), emptyLine()];
+      this.clear();
     } catch (err) {
       this.error = errorMessage(err);
     } finally {
       this.busy = false;
+    }
+  }
+
+  /** Empties the form for the next entry, keeping the date. */
+  private clear() {
+    this.memo = '';
+    this.payee = '';
+    this.lines = [emptyLine(), emptyLine()];
+    this.receipts = [];
+  }
+
+  private async view(r: Receipt) {
+    try {
+      await openReceipt(this.ledger, r);
+    } catch (err) {
+      this.error = `Could not open the receipt: ${errorMessage(err)}`;
     }
   }
 
@@ -544,7 +572,9 @@ export class EntryView extends LitElement {
     const memo = entry.memo ? ` "${entry.memo}"` : '';
     const what = entry.replaces ? 'replacement entry' : 'entry';
     const to = payee ? `\n\nPayee: ${payee}${newPayee ? ' (new)' : ''}` : '';
-    return `Post this ${what}${memo} dated ${entry.date}? Entries are permanent.${to}\n\n${lines.join('\n')}`;
+    const n = this.receipts.length;
+    const attached = n > 0 ? `\n\n${n} receipt${n === 1 ? '' : 's'} attached` : '';
+    return `Post this ${what}${memo} dated ${entry.date}? Entries are permanent.${to}${attached}\n\n${lines.join('\n')}`;
   }
 }
 
