@@ -64,7 +64,8 @@ as well take the integrity guarantees that come with it.
 | **Market prices / quotes** | **Not in the space** — local cache, optionally **Data** per `(commodity, year)` | Externally sourced, non-authoritative, re-fetchable. Checkpoints carry the prices they used. |
 | **Receipts, statements, imported OFX/CSV files** | **Blob** (content-addressed, E2E-encrypted) | Dedup for free; same statement imported twice is one object. |
 | **Bank/institution sync connection** (future, if ever) | **Tool account** with create-only capability | No ambient authority; see "Ingest". |
-| **Payees, tags, import rules** | **State** — one document each, `ledger/payees` and `ledger/rules` | Payees get random IDs like accounts. Import rules map raw merchant strings to payees, so matching can improve without changing any ID. |
+| **Payees, import rules** | **State** — one document each, `ledger/payees` and `ledger/rules` | Payees get random IDs like accounts. Import rules map raw merchant strings to payees, so matching can improve without changing any ID. |
+| **Items** — a house, a car, a water heater, a pet, with optional dates, expected life, and replacement cost | **State** — one document at `ledger/items` | Random `item_` IDs. Entries name items; edits can change which. No value tracked. See [ITEMS.md](ITEMS.md). |
 | **UI cursors, "last sync at", projection watermarks** | **Data** (signed, no history) | Per-device scratch; history would be noise. |
 | **Spouse / bookkeeper / accountant access** | **Roles + capabilities** | Path-scoped. See "Shared books". |
 
@@ -274,7 +275,7 @@ checks only *which* changes are allowed.
 
 | Field | Allowed |
 |---|---|
-| `memo`, `payee`, `receipts` | Always, including on locked entries — no balance changes |
+| `memo`, `payee`, `receipts`, `items` | Always, including on locked entries — no balance changes |
 | A split's `account` | Only income/expense → income/expense, and only on unlocked entries |
 | Amount, date, commodity, or any asset/liability/equity account | Never — reversal-and-repost |
 
@@ -404,7 +405,8 @@ future design needs a per-message path, pass the hash through the PRF.
 ### Where cleartext stays, and why
 
 The small fixed vocabulary of structural segments — `ledger/`,
-`accounts`, `journal`, `budget`, `payees`, `rules` — and the topic names
+`accounts`, `journal`, `budget`, `payees`, `rules`, `items` — and the
+topic names
 `journal`, `recon`, `checkpoints`, `import-staging` stay cleartext. This
 is deliberate, and three verified facts drive it:
 
@@ -678,6 +680,20 @@ lose the audit trail where it is most wanted: state history would report
 "the budget changed", leaving you to diff documents to find who moved
 money into Groceries. As allocation events, each change is signed and
 attributed.
+
+---
+
+## Items and upkeep
+
+An item is anything the household spends on over time: a house, a car,
+a water heater, a pet, a person's medical care. Items live in one State
+document, `ledger/items`, keyed by random `item_` IDs, and an entry
+names any number of them through an optional `items` field that
+`ledger.edit` can change. Items carry optional
+start and end dates and, for things that wear out, an expected life and
+replacement cost that suggest a sinking-fund schedule for an envelope.
+An item's value is never tracked. The full design is
+[ITEMS.md](ITEMS.md).
 
 ---
 
@@ -1432,7 +1448,7 @@ rather than being half-implemented:
   construction: reconciliation is `recon` events, allocations are
   `budget` events, edits are `ledger.edit` journal events, and import
   consumption is derived. State holds only the chart, the list of
-  journal years, the budget configuration, payees, and rules. The
+  journal years, the budget configuration, payees, rules, and items. The
   discipline to hold: **anything whose write volume scales with
   transaction count does not go in State**, because the log is
   append-only and its replay cost can never be pruned. A multi-path

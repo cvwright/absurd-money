@@ -8,7 +8,9 @@ Import rules (`ledger/rules` in
 normalization ([design/NORMALIZATION.md](../design/NORMALIZATION.md)).
 Regular expressions were left out of `v: 1`. `op` is an enum, so a new
 value is a schema change like a new field: the decoder rejects the
-whole document, and adding one means `ledger/rules` `v: 2`.
+whole document. Nothing has been deployed yet, so the new op is added
+to `ledger/rules` `v: 1` in place. Once real data exists it would mean
+`v: 2` instead.
 
 Do this only if real statements show a need. Ordered literal rules
 cover most cases:
@@ -63,7 +65,7 @@ wildcard.
 ## Acceptance criteria
 
 - Evidence from real exports that the literal ops fall short.
-- `ledger/rules` `v: 2` in SCHEMAS.md and the decoder, which keeps
-  reading `v: 1`, with the new op's grammar and test vectors.
+- The new op in `ledger/rules` `v: 1` in SCHEMAS.md and the decoder,
+  with its grammar and test vectors.
 - Matching in `src/core/rules.ts`, covered by vitest, including
   patterns that would backtrack badly, if regex is chosen.

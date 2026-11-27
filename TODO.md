@@ -4,7 +4,7 @@ Open issues, grouped by milestone, in priority order. An issue is open
 if and only if it is listed here. See
 [issues/README.md](issues/README.md) for the workflow.
 
-Next ID: 0057
+Next ID: 0062
 
 ## Milestone 1: Core ledger
 
@@ -17,9 +17,22 @@ Next ID: 0057
 - [ ] 0044 Try passkey unlock on iCloud Keychain, Google Password
       Manager, 1Password, and a hardware key, in Safari, Chrome, and
       Firefox; note which return the PRF at creation
+- [ ] 0057 Attach receipts (PDF or images) in the new-entry form, not
+      only through Edit afterwards; `ledger.entry` already carries
+      `receipts`
 
 ## Later
 
+- [ ] 0058 Search the register by memo, payee, account, and amount
+- [ ] 0059 Items: the `ledger/items` document, `items` on
+      `ledger.entry` and `ledger.edit` (v1, amended in place), and an
+      item page listing its entries and receipts. See
+      [design/ITEMS.md](design/ITEMS.md).
+- [ ] 0060 Item forecasts: expected replacement dates, a "coming due"
+      list, and a suggested sinking-fund schedule for an item's envelope
+      (needs 0059)
+- [ ] 0061 Per-item log topics for upkeep with no money attached
+      (odometer, DIY work, warranty claims); design first (needs 0059)
 - [ ] [0048](issues/0048-starter-categories.md) Starter income and
       expense categories after setup, and empty-state hints in import
       and the chart
@@ -39,7 +52,7 @@ Next ID: 0057
 - [ ] 0047 Manage import rules: list, edit, reorder, and remove them
       (review can only add one, from a row)
 - [ ] [0046](issues/0046-regex-rules.md) Richer patterns in import
-      rules (regex or ordered fragments), as `ledger/rules` v2
+      rules (regex or ordered fragments), added to `ledger/rules` v1
 - [ ] 0030 Bank sync as a tool account (SimpleFIN or Plaid). Maybe
       never.
 - [ ] [0034](issues/0034-non-extractable-keys.md) Non-extractable
